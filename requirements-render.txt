@@ -1,8 +1,8 @@
 
-fastapi
-uvicorn
-python-multipart
-python-dotenv
-numpy
-opencv-python-headless
-pytesseract
+fastapi==0.115.12
+uvicorn==0.34.0
+python-multipart==0.0.20
+python-dotenv==1.0.1
+numpy==1.26.4
+opencv-contrib-python-headless==4.11.0.86
+pytesseract==0.3.13

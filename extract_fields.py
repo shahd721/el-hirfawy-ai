@@ -1,101 +1,189 @@
 
-import json
-import re
-from pathlib import Path
 
-# File paths
-project_dir = Path(__file__).parent
-input_path = project_dir / "ocr_result.json"
-output_path = project_dir / "extracted_fields.json"
+import re
+
+
+# ==================================================
+# 1. Normalize Arabic, Persian, and English digits
+# ==================================================
 
 
 def normalize_digits(text):
-    """Convert Arabic digits to English digits."""
-    arabic_digits = "٠١٢٣٤٥٦٧٨٩"
-    persian_digits = "۰۱۲۳۴۵۶۷۸۹"
+    """Convert Arabic and Persian digits into English digits."""
 
-    for index, digit in enumerate(arabic_digits):
-        text = text.replace(digit, str(index))
+    if not isinstance(text, str):
+        return ""
 
-    for index, digit in enumerate(persian_digits):
-        text = text.replace(digit, str(index))
+    translation = {}
 
-    return text
+    # Arabic-Indic digits: ٠١٢٣٤٥٦٧٨٩
+    for index in range(10):
+        translation[ord(chr(0x0660 + index))] = str(index)
+
+    # Persian digits: ۰۱۲۳۴۵۶۷۸۹
+    for index in range(10):
+        translation[ord(chr(0x06F0 + index))] = str(index)
+
+    return text.translate(translation)
 
 
-def find_national_id(text_blocks):
-    """Find a possible 14-digit number in detected text."""
-    for block in text_blocks:
-        text = normalize_digits(block["text"])
-        digits_only = re.sub(r"\D", "", text)
 
-        if len(digits_only) == 14:
-            return digits_only
+# ==================================================
+# 2. Normalize OCR text blocks
+# ==================================================
+
+def get_text_blocks(ocr_result):
+    """
+    Support both formats:
+
+    ["text 1", "text 2"]
+
+    and:
+
+    [{"text": "text 1"}, {"text": "text 2"}]
+    """
+
+    blocks = ocr_result.get("text_blocks", [])
+
+    if not isinstance(blocks, list):
+        return []
+
+    normalized_blocks = []
+
+    for block in blocks:
+
+        if isinstance(block, str):
+            text = block
+
+        elif isinstance(block, dict):
+            text = block.get("text", "")
+
+        else:
+            continue
+
+        if isinstance(text, str) and text.strip():
+            normalized_blocks.append(text.strip())
+
+    return normalized_blocks
+
+
+# ==================================================
+# 3. Extract a possible Egyptian National ID
+# ==================================================
+
+def find_national_id(text_blocks, full_text=""):
+    """
+    Find a possible 14-digit Egyptian National ID.
+
+    This only identifies a candidate.
+    It does NOT verify ownership or authenticity.
+    """
+
+    all_text = list(text_blocks)
+
+    if isinstance(full_text, str) and full_text.strip():
+        all_text.append(full_text)
+
+    for text in all_text:
+
+        text = normalize_digits(text)
+
+        # Allow spaces or hyphens between digits
+        matches = re.findall(
+            r"(?<!\d)\d(?:[\s-]*\d){13}(?!\d)",
+            text
+        )
+
+        for match in matches:
+
+            digits_only = re.sub(r"\D", "", match)
+
+            if len(digits_only) == 14:
+                return digits_only
 
     return None
 
 
-def main():
-    # 1. Check input file
-    if not input_path.exists():
-        print("ERROR: ocr_result.json was not found.")
-        return
+# ==================================================
+# 4. Main extraction function
+# ==================================================
 
-    # 2. Read OCR output locally
-    with input_path.open("r", encoding="utf-8") as file:
-        data = json.load(file)
+def extract_fields(ocr_result):
+    """
+    Convert OCR output into structured identity fields.
 
-    text_blocks = data.get("text_blocks", [])
+    This function can be imported directly into main.py.
+    """
 
-    # 3. Keep the OCR text for manual review
-    all_text = [
-        block["text"]
-        for block in text_blocks
-        if block.get("text", "").strip()
-    ]
+    if not isinstance(ocr_result, dict):
+        raise ValueError("OCR result must be a dictionary.")
 
-    # 4. Find a possible national ID
-    national_id = find_national_id(text_blocks)
+    text_blocks = get_text_blocks(ocr_result)
 
-    # 5. Create a structured result
+    full_text = ocr_result.get("full_text", "")
+
+    if not isinstance(full_text, str):
+        full_text = ""
+
+    # Combine available OCR text
+    review_text = []
+
+    if full_text.strip():
+        review_text.append(full_text.strip())
+
+    review_text.extend(text_blocks)
+
+    # Remove duplicate text while preserving order
+    review_text = list(dict.fromkeys(review_text))
+
+    # Find possible National ID
+    national_id = find_national_id(
+        text_blocks,
+        full_text
+    )
+
+    # Name and address extraction are not implemented yet.
+    # Do not guess these fields from OCR text.
+
     extracted = {
+        "success": True,
+
         "document_type": "egyptian_national_id",
+
         "fields": {
             "name": None,
             "address": None,
             "national_id": national_id
         },
-        "ocr_text_for_review": all_text,
+
+        "field_confidence": {
+            "name": None,
+            "address": None,
+            "national_id": None
+        },
+
         "field_extraction_status": {
-            "name": "needs_field_detection",
-            "address": "needs_field_detection",
+            "name": "not_implemented",
+            "address": "not_implemented",
             "national_id": (
                 "candidate_found"
                 if national_id
                 else "not_detected"
             )
         },
-        "review_required": True
+
+        "ocr_text_for_review": review_text,
+
+        "review_required": True,
+
+        "message": (
+            "A possible national ID was detected. "
+            "Manual verification is required."
+            if national_id
+            else
+            "National ID was not detected. "
+            "Manual review is required."
+        )
     }
 
-    # 6. Save locally
-    with output_path.open("w", encoding="utf-8") as file:
-        json.dump(
-            extracted,
-            file,
-            ensure_ascii=False,
-            indent=4
-        )
-
-    print("Field extraction stage completed.")
-    print("Name: not determined")
-    print("Address: not determined")
-    print(
-        "National ID:",
-        "candidate found" if national_id else "not detected"
-    )
-    print("Output saved to:", output_path.name)
-
-
-if __name__ == "__main__":
-    main()
+    return extracted

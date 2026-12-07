@@ -1,20 +1,22 @@
-# Python
+# Python environments
 .venv/
+.venv311/
 venv/
 __pycache__/
-*.pyc
+*.py[cod]
 .python-version
 
 # Environment variables and secrets
 .env
 .env.*
+!.env.example
 
-# Test images and OCR outputs
+# Test files and generated outputs
 test_images/
-*.png
-*.jpg
-*.jpeg
-*.json
+ocr_result.json
+extracted_fields.json
+processed_image.png
+sample.png
 
 # Temporary files
 .DS_Store
