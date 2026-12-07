@@ -34,7 +34,6 @@ DETECTION_SCALES = (1.0, 1.5, 2.0)
 MIN_FACE_WIDTH = 60
 MIN_FACE_HEIGHT = 75
 
-# Protect shared OpenCV model instances.
 MODEL_LOCK = RLock()
 
 
@@ -78,7 +77,6 @@ def load_models():
 
 def read_image(image_source):
 
-    # Accept an already decoded OpenCV image.
     if isinstance(image_source, np.ndarray):
 
         image = image_source
@@ -93,7 +91,6 @@ def read_image(image_source):
 
         return image
 
-    # Backward compatibility: accept image paths too.
     image_path = Path(image_source)
 
     image = cv2.imread(str(image_path))
@@ -182,7 +179,6 @@ def detect_face(image_source, detector):
 
                 x, y, w, h = face[:4]
 
-                # Convert bounding box to original-image coordinates.
                 original_box = (
                     float(x / scale),
                     float(y / scale),
@@ -195,7 +191,8 @@ def detect_face(image_source, detector):
                     "face": face.copy(),
                     "scale": scale,
                     "confidence": confidence,
-                    "original_box": original_box
+                    "original_box": original_box,
+                    "original_image": original_image
                 })
 
     if not candidates:
@@ -203,8 +200,7 @@ def detect_face(image_source, detector):
             "No face detected. Try a clearer, front-facing image."
         )
 
-    # Remove duplicate detections of the same face
-    # across different image scales.
+    # Remove duplicate detections across scales.
     unique_faces = []
 
     for candidate in sorted(
@@ -229,7 +225,6 @@ def detect_face(image_source, detector):
         if not duplicate:
             unique_faces.append(candidate)
 
-    # Fail safely if more than one distinct face is detected.
     if len(unique_faces) > 1:
         raise ValueError(
             "Multiple faces detected. Upload an image containing "
@@ -250,35 +245,24 @@ def detect_face(image_source, detector):
 # 7. FACE QUALITY CHECKS
 # ==================================================
 
-def assess_face_quality(image, face, scale):
+def assess_face_quality(original_image, original_box):
 
-    x, y, width, height = face[:4]
+    x, y, width, height = original_box
 
-    x = int(x)
-    y = int(y)
-    width = int(width)
-    height = int(height)
-
-    original_width = float(width / scale)
-    original_height = float(height / scale)
-
-    margin_x = int(width * 0.10)
-    margin_y = int(height * 0.10)
-
-    x1 = max(0, x - margin_x)
-    y1 = max(0, y - margin_y)
+    x1 = max(0, int(np.floor(x)))
+    y1 = max(0, int(np.floor(y)))
 
     x2 = min(
-        image.shape[1],
-        x + width + margin_x
+        original_image.shape[1],
+        int(np.ceil(x + width))
     )
 
     y2 = min(
-        image.shape[0],
-        y + height + margin_y
+        original_image.shape[0],
+        int(np.ceil(y + height))
     )
 
-    face_crop = image[y1:y2, x1:x2]
+    face_crop = original_image[y1:y2, x1:x2]
 
     if face_crop.size == 0:
         raise ValueError("Invalid face crop.")
@@ -299,10 +283,10 @@ def assess_face_quality(image, face, scale):
 
     warnings = []
 
-    if original_width < MIN_FACE_WIDTH:
+    if width < MIN_FACE_WIDTH:
         warnings.append("Face resolution is low.")
 
-    if original_height < MIN_FACE_HEIGHT:
+    if height < MIN_FACE_HEIGHT:
         warnings.append("Face height is low.")
 
     if blur_score < 30:
@@ -315,8 +299,8 @@ def assess_face_quality(image, face, scale):
         warnings.append("Face image may be overexposed.")
 
     return {
-        "face_width": round(original_width, 2),
-        "face_height": round(original_height, 2),
+        "face_width": round(float(width), 2),
+        "face_height": round(float(height), 2),
         "blur_score": round(blur_score, 2),
         "brightness": round(brightness, 2),
         "warnings": warnings
@@ -329,21 +313,26 @@ def assess_face_quality(image, face, scale):
 
 def extract_face_features(detection, recognizer):
 
-    image = detection["image"]
-    face = detection["face"]
-
     aligned_face = recognizer.alignCrop(
-        image,
-        face
+        detection["image"],
+        detection["face"]
     )
 
-    features = recognizer.feature(
-        aligned_face
-    )
+    if aligned_face is None or aligned_face.size == 0:
+        raise ValueError(
+            "Could not align the detected face."
+        )
+
+    features = recognizer.feature(aligned_face)
 
     if features is None or features.size == 0:
         raise ValueError(
             "Could not extract face features."
+        )
+
+    if not np.all(np.isfinite(features)):
+        raise ValueError(
+            "Invalid face features detected."
         )
 
     return features
@@ -355,11 +344,11 @@ def extract_face_features(detection, recognizer):
 
 def compare_faces_detailed(id_image_source, selfie_image_source):
 
-    # Serialize access to shared model instances.
     with MODEL_LOCK:
 
         detector, recognizer = load_models()
 
+        # Detect faces.
         id_detection = detect_face(
             id_image_source,
             detector
@@ -370,18 +359,18 @@ def compare_faces_detailed(id_image_source, selfie_image_source):
             detector
         )
 
+        # Assess quality using original images.
         id_quality = assess_face_quality(
-            id_detection["image"],
-            id_detection["face"],
-            id_detection["scale"]
+            id_detection["original_image"],
+            id_detection["original_box"]
         )
 
         selfie_quality = assess_face_quality(
-            selfie_detection["image"],
-            selfie_detection["face"],
-            selfie_detection["scale"]
+            selfie_detection["original_image"],
+            selfie_detection["original_box"]
         )
 
+        # Extract aligned face features.
         id_features = extract_face_features(
             id_detection,
             recognizer
@@ -392,6 +381,7 @@ def compare_faces_detailed(id_image_source, selfie_image_source):
             recognizer
         )
 
+        # Calculate cosine similarity.
         score = recognizer.match(
             id_features,
             selfie_features,
@@ -406,20 +396,26 @@ def compare_faces_detailed(id_image_source, selfie_image_source):
             )
 
     return {
-        "similarity_score": score,
+        "success": True,
 
-        "id_detection_confidence": float(
-            id_detection["confidence"]
+        "similarity_score": round(score, 4),
+
+        "decision": "not_calibrated",
+
+        "id_detection_confidence": round(
+            float(id_detection["confidence"]), 4
         ),
 
-        "selfie_detection_confidence": float(
-            selfie_detection["confidence"]
+        "selfie_detection_confidence": round(
+            float(selfie_detection["confidence"]), 4
         ),
 
         "id_detection_scale": id_detection["scale"],
+
         "selfie_detection_scale": selfie_detection["scale"],
 
         "id_quality": id_quality,
+
         "selfie_quality": selfie_quality,
 
         "quality_warnings": (
@@ -427,7 +423,12 @@ def compare_faces_detailed(id_image_source, selfie_image_source):
             selfie_quality["warnings"]
         ),
 
-        "status": "comparison_completed"
+        "status": "comparison_completed",
+
+        "message": (
+            "Similarity calculated. A validated threshold "
+            "is required before making an identity decision."
+        )
     }
 
 
@@ -471,26 +472,34 @@ if __name__ == "__main__":
 
             print(
                 "Cosine Similarity:",
-                round(result["similarity_score"], 4)
+                result["similarity_score"]
+            )
+
+            print(
+                "Decision:",
+                result["decision"]
             )
 
             print(
                 "ID Detection Confidence:",
-                round(result["id_detection_confidence"], 4)
+                result["id_detection_confidence"]
             )
 
             print(
                 "Selfie Detection Confidence:",
-                round(result["selfie_detection_confidence"], 4)
+                result["selfie_detection_confidence"]
             )
 
             print("ID Quality:", result["id_quality"])
+
             print("Selfie Quality:", result["selfie_quality"])
 
             print(
                 "Warnings:",
                 result["quality_warnings"]
             )
+
+            print("Status:", result["status"])
 
         except (
             ValueError,
@@ -499,3 +508,4 @@ if __name__ == "__main__":
         ) as error:
 
             print("Test failed:", error)
+
