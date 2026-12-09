@@ -8,7 +8,7 @@ import numpy as np
 
 
 # ==================================================
-# 1. PROJECT PATHS
+# 1. PROJECT SETTINGS
 # ==================================================
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -16,29 +16,20 @@ BASE_DIR = Path(__file__).resolve().parent
 DETECTOR_PATH = BASE_DIR / "models" / "face_detection_yunet_2023mar.onnx"
 RECOGNIZER_PATH = BASE_DIR / "models" / "face_recognition_sface_2021dec.onnx"
 
-ID_IMAGE_PATH = BASE_DIR / "test_images" / "fake_id.png"
-SELFIE_IMAGE_PATH = BASE_DIR / "test_images" / "selfie.png"
-DIFFERENT_PERSON_PATH = BASE_DIR / "test_images" / "different_person.png"
-
-
-# ==================================================
-# 2. MODEL CONFIGURATION
-# ==================================================
-
 DETECTION_THRESHOLD = 0.80
 NMS_THRESHOLD = 0.30
 TOP_K = 5000
 
-DETECTION_SCALES = (1.0, 1.5, 2.0)
-
 MIN_FACE_WIDTH = 60
 MIN_FACE_HEIGHT = 75
+
+DETECTION_SCALES = (1.0, 1.5, 2.0)
 
 MODEL_LOCK = RLock()
 
 
 # ==================================================
-# 3. LOAD MODELS ONCE
+# 2. LOAD MODELS
 # ==================================================
 
 @lru_cache(maxsize=1)
@@ -46,12 +37,12 @@ def load_models():
 
     if not DETECTOR_PATH.exists():
         raise FileNotFoundError(
-            f"YuNet model not found: {DETECTOR_PATH}"
+            f"Face detector model not found: {DETECTOR_PATH}"
         )
 
     if not RECOGNIZER_PATH.exists():
         raise FileNotFoundError(
-            f"SFace model not found: {RECOGNIZER_PATH}"
+            f"Face recognizer model not found: {RECOGNIZER_PATH}"
         )
 
     detector = cv2.FaceDetectorYN.create(
@@ -72,63 +63,46 @@ def load_models():
 
 
 # ==================================================
-# 4. READ IMAGE
+# 3. IMAGE VALIDATION
 # ==================================================
 
-def read_image(image_source):
-
-    if isinstance(image_source, np.ndarray):
-
-        image = image_source
-
-        if image.size == 0:
-            raise ValueError("Image is empty.")
-
-        if image.ndim != 3 or image.shape[2] != 3:
-            raise ValueError(
-                "Image must be a 3-channel BGR image."
-            )
-
-        return image
-
-    image_path = Path(image_source)
-
-    image = cv2.imread(str(image_path))
+def validate_image(image, image_name="image"):
 
     if image is None:
-        raise ValueError(
-            f"Could not read image: {image_path}"
-        )
+        raise ValueError(f"{image_name} is empty or invalid.")
+
+    if not isinstance(image, np.ndarray):
+        raise ValueError(f"{image_name} must be a valid image array.")
+
+    if image.size == 0:
+        raise ValueError(f"{image_name} is empty.")
+
+    if len(image.shape) != 3 or image.shape[2] != 3:
+        raise ValueError(f"{image_name} must be a 3-channel BGR image.")
 
     return image
 
 
 # ==================================================
-# 5. BOX OVERLAP
+# 4. FACE BOX HELPERS
 # ==================================================
 
-def calculate_iou(box_a, box_b):
+def calculate_iou(box1, box2):
 
-    ax, ay, aw, ah = box_a
-    bx, by, bw, bh = box_b
+    x1, y1, w1, h1 = box1
+    x2, y2, w2, h2 = box2
 
-    x1 = max(ax, bx)
-    y1 = max(ay, by)
+    left = max(x1, x2)
+    top = max(y1, y2)
+    right = min(x1 + w1, x2 + w2)
+    bottom = min(y1 + h1, y2 + h2)
 
-    x2 = min(ax + aw, bx + bw)
-    y2 = min(ay + ah, by + bh)
+    intersection = max(0, right - left) * max(0, bottom - top)
 
-    intersection_width = max(0.0, x2 - x1)
-    intersection_height = max(0.0, y2 - y1)
+    area1 = w1 * h1
+    area2 = w2 * h2
 
-    intersection = (
-        intersection_width * intersection_height
-    )
-
-    area_a = aw * ah
-    area_b = bw * bh
-
-    union = area_a + area_b - intersection
+    union = area1 + area2 - intersection
 
     if union <= 0:
         return 0.0
@@ -136,171 +110,150 @@ def calculate_iou(box_a, box_b):
     return intersection / union
 
 
-# ==================================================
-# 6. FACE DETECTION AT MULTIPLE SCALES
-# ==================================================
+def remove_duplicate_faces(detections):
 
-def detect_face(image_source, detector):
-
-    original_image = read_image(image_source)
-
-    original_height, original_width = original_image.shape[:2]
-
-    candidates = []
-
-    with MODEL_LOCK:
-
-        for scale in DETECTION_SCALES:
-
-            if scale == 1.0:
-                processed_image = original_image.copy()
-
-            else:
-                processed_image = cv2.resize(
-                    original_image,
-                    None,
-                    fx=scale,
-                    fy=scale,
-                    interpolation=cv2.INTER_CUBIC
-                )
-
-            height, width = processed_image.shape[:2]
-
-            detector.setInputSize((width, height))
-
-            _, faces = detector.detect(processed_image)
-
-            if faces is None or len(faces) == 0:
-                continue
-
-            for face in faces:
-
-                confidence = float(face[-1])
-
-                x, y, w, h = face[:4]
-
-                original_box = (
-                    float(x / scale),
-                    float(y / scale),
-                    float(w / scale),
-                    float(h / scale)
-                )
-
-                candidates.append({
-                    "image": processed_image,
-                    "face": face.copy(),
-                    "scale": scale,
-                    "confidence": confidence,
-                    "original_box": original_box,
-                    "original_image": original_image
-                })
-
-    if not candidates:
-        raise ValueError(
-            "No face detected. Try a clearer, front-facing image."
-        )
-
-    # Remove duplicate detections across scales.
-    unique_faces = []
-
-    for candidate in sorted(
-        candidates,
+    detections.sort(
         key=lambda item: item["confidence"],
         reverse=True
-    ):
+    )
+
+    unique_faces = []
+
+    for detection in detections:
 
         duplicate = False
 
         for existing in unique_faces:
 
-            overlap = calculate_iou(
-                candidate["original_box"],
-                existing["original_box"]
-            )
+            if calculate_iou(
+                detection["box"],
+                existing["box"]
+            ) >= 0.45:
 
-            if overlap >= 0.35:
                 duplicate = True
                 break
 
         if not duplicate:
-            unique_faces.append(candidate)
+            unique_faces.append(detection)
 
-    if len(unique_faces) > 1:
-        raise ValueError(
-            "Multiple faces detected. Upload an image containing "
-            "only the intended person's face."
-        )
-
-    best_result = unique_faces[0]
-
-    best_result["original_size"] = (
-        original_width,
-        original_height
-    )
-
-    return best_result
+    return unique_faces
 
 
 # ==================================================
-# 7. FACE QUALITY CHECKS
+# 5. FACE DETECTION
 # ==================================================
 
-def assess_face_quality(original_image, original_box):
+def detect_faces(image, detector):
 
-    x, y, width, height = original_box
+    height, width = image.shape[:2]
 
-    x1 = max(0, int(np.floor(x)))
-    y1 = max(0, int(np.floor(y)))
+    detections = []
 
-    x2 = min(
-        original_image.shape[1],
-        int(np.ceil(x + width))
-    )
+    for scale in DETECTION_SCALES:
 
-    y2 = min(
-        original_image.shape[0],
-        int(np.ceil(y + height))
-    )
+        if scale == 1.0:
+            resized = image
+        else:
+            resized = cv2.resize(
+                image,
+                None,
+                fx=scale,
+                fy=scale,
+                interpolation=cv2.INTER_CUBIC
+            )
 
-    face_crop = original_image[y1:y2, x1:x2]
+        resized_height, resized_width = resized.shape[:2]
+
+        with MODEL_LOCK:
+
+            detector.setInputSize(
+                (resized_width, resized_height)
+            )
+
+            _, faces = detector.detect(resized)
+
+        if faces is None:
+            continue
+
+        for face in faces:
+
+            x, y, w, h = face[:4]
+
+            confidence = float(face[14])
+
+            if confidence < DETECTION_THRESHOLD:
+                continue
+
+            # Convert coordinates to original image size.
+            x = int(x / scale)
+            y = int(y / scale)
+            w = int(w / scale)
+            h = int(h / scale)
+
+            # Keep the box inside the image.
+            x = max(0, x)
+            y = max(0, y)
+
+            w = min(w, width - x)
+            h = min(h, height - y)
+
+            if w <= 0 or h <= 0:
+                continue
+
+            detections.append({
+    "box": (x, y, w, h),
+    "confidence": confidence,
+    "landmarks": face[4:14] / scale,
+    "scale": scale
+})
+
+    return remove_duplicate_faces(detections)
+
+
+# ==================================================
+# 6. FACE QUALITY
+# ==================================================
+
+def assess_face_quality(image, box):
+
+    x, y, w, h = box
+
+    face_crop = image[y:y + h, x:x + w]
 
     if face_crop.size == 0:
-        raise ValueError("Invalid face crop.")
+        raise ValueError("Could not extract the detected face.")
 
-    gray_face = cv2.cvtColor(
+    gray = cv2.cvtColor(
         face_crop,
         cv2.COLOR_BGR2GRAY
     )
 
     blur_score = float(
         cv2.Laplacian(
-            gray_face,
+            gray,
             cv2.CV_64F
         ).var()
     )
 
-    brightness = float(np.mean(gray_face))
+    brightness = float(np.mean(gray))
 
     warnings = []
 
-    if width < MIN_FACE_WIDTH:
+    if w < MIN_FACE_WIDTH or h < MIN_FACE_HEIGHT:
         warnings.append("Face resolution is low.")
 
-    if height < MIN_FACE_HEIGHT:
-        warnings.append("Face height is low.")
-
     if blur_score < 30:
-        warnings.append("Face image may be blurry.")
+        warnings.append("Face image is blurry.")
 
-    if brightness < 45:
-        warnings.append("Face image may be too dark.")
+    if brightness < 40:
+        warnings.append("Face image is too dark.")
 
     elif brightness > 220:
-        warnings.append("Face image may be overexposed.")
+        warnings.append("Face image is too bright.")
 
     return {
-        "face_width": round(float(width), 2),
-        "face_height": round(float(height), 2),
+        "face_width": round(float(w), 2),
+        "face_height": round(float(h), 2),
         "blur_score": round(blur_score, 2),
         "brightness": round(brightness, 2),
         "warnings": warnings
@@ -308,204 +261,189 @@ def assess_face_quality(original_image, original_box):
 
 
 # ==================================================
-# 8. EXTRACT FACE FEATURES
+# 7. EXTRACT FACE FEATURES
 # ==================================================
 
-def extract_face_features(detection, recognizer):
+def extract_face_features(image, detection, recognizer):
 
-    aligned_face = recognizer.alignCrop(
-        detection["image"],
-        detection["face"]
-    )
+    box = detection["box"]
 
-    if aligned_face is None or aligned_face.size == 0:
-        raise ValueError(
-            "Could not align the detected face."
-        )
+    face_quality = assess_face_quality(image, box)
 
-    features = recognizer.feature(aligned_face)
+    # YuNet detection result: box + 5 facial landmarks.
+    x, y, w, h = box
 
-    if features is None or features.size == 0:
-        raise ValueError(
-            "Could not extract face features."
-        )
+    landmarks = detection["landmarks"]
 
-    if not np.all(np.isfinite(features)):
-        raise ValueError(
-            "Invalid face features detected."
-        )
-
-    return features
-
-
-# ==================================================
-# 9. COMPARE FACES
-# ==================================================
-
-def compare_faces_detailed(id_image_source, selfie_image_source):
+    face_row = np.concatenate([
+        np.array([x, y, w, h], dtype=np.float32),
+        np.asarray(landmarks, dtype=np.float32),
+        np.array([detection["confidence"]], dtype=np.float32)
+    ]).reshape(1, 15)
 
     with MODEL_LOCK:
 
-        detector, recognizer = load_models()
-
-        # Detect faces.
-        id_detection = detect_face(
-            id_image_source,
-            detector
+        aligned_face = recognizer.alignCrop(
+            image,
+            face_row
         )
 
-        selfie_detection = detect_face(
-            selfie_image_source,
-            detector
+        features = recognizer.feature(
+            aligned_face
         )
 
-        # Assess quality using original images.
-        id_quality = assess_face_quality(
-            id_detection["original_image"],
-            id_detection["original_box"]
-        )
+    if features is None or features.size == 0:
+        raise ValueError("Could not extract face features.")
 
-        selfie_quality = assess_face_quality(
-            selfie_detection["original_image"],
-            selfie_detection["original_box"]
-        )
-
-        # Extract aligned face features.
-        id_features = extract_face_features(
-            id_detection,
-            recognizer
-        )
-
-        selfie_features = extract_face_features(
-            selfie_detection,
-            recognizer
-        )
-
-        # Calculate cosine similarity.
-        score = recognizer.match(
-            id_features,
-            selfie_features,
-            cv2.FaceRecognizerSF_FR_COSINE
-        )
-
-        score = float(score)
-
-        if not np.isfinite(score):
-            raise ValueError(
-                "Face comparison produced an invalid score."
-            )
-
-    return {
-        "success": True,
-
-        "similarity_score": round(score, 4),
-
-        "decision": "not_calibrated",
-
-        "id_detection_confidence": round(
-            float(id_detection["confidence"]), 4
-        ),
-
-        "selfie_detection_confidence": round(
-            float(selfie_detection["confidence"]), 4
-        ),
-
-        "id_detection_scale": id_detection["scale"],
-
-        "selfie_detection_scale": selfie_detection["scale"],
-
-        "id_quality": id_quality,
-
-        "selfie_quality": selfie_quality,
-
-        "quality_warnings": (
-            id_quality["warnings"] +
-            selfie_quality["warnings"]
-        ),
-
-        "status": "comparison_completed",
-
-        "message": (
-            "Similarity calculated. A validated threshold "
-            "is required before making an identity decision."
-        )
-    }
+    return features, face_quality
 
 
 # ==================================================
-# 10. BACKWARD-COMPATIBLE FUNCTION
+# 8. COMPARE TWO FACES
 # ==================================================
 
-def compare_faces(id_image_path, selfie_image_path):
+def compare_faces_detailed(id_image, selfie_image):
 
-    result = compare_faces_detailed(
-        id_image_path,
-        selfie_image_path
+    id_image = validate_image(
+        id_image,
+        "ID image"
     )
 
-    return result["similarity_score"]
+    selfie_image = validate_image(
+        selfie_image,
+        "Selfie image"
+    )
+
+    detector, recognizer = load_models()
+
+    # Detect faces in both images.
+    id_faces = detect_faces(
+        id_image,
+        detector
+    )
+
+    selfie_faces = detect_faces(
+        selfie_image,
+        detector
+    )
+
+    if len(id_faces) == 0:
+        raise ValueError("No face detected in the ID image.")
+
+    if len(selfie_faces) == 0:
+        raise ValueError("No face detected in the selfie image.")
+
+    if len(id_faces) > 1:
+        raise ValueError("Multiple faces detected in the ID image.")
+
+    if len(selfie_faces) > 1:
+        raise ValueError("Multiple faces detected in the selfie image.")
+
+    # Extract face features.
+    id_features, id_quality = extract_face_features(
+        id_image,
+        id_faces[0],
+        recognizer
+    )
+
+    selfie_features, selfie_quality = extract_face_features(
+        selfie_image,
+        selfie_faces[0],
+        recognizer
+    )
+
+    # Calculate cosine similarity.
+    with MODEL_LOCK:
+
+        similarity_score = float(
+            recognizer.match(
+                id_features,
+                selfie_features,
+                cv2.FaceRecognizerSF_FR_COSINE
+            )
+        )
+
+    # Collect quality warnings.
+    quality_warnings = []
+
+    for warning in id_quality["warnings"]:
+        quality_warnings.append(
+            f"ID image: {warning}"
+        )
+
+    for warning in selfie_quality["warnings"]:
+        quality_warnings.append(
+            f"Selfie image: {warning}"
+        )
+
+    # Keep the decision uncalibrated here.
+    # The decision threshold is handled in main.py.
+    return {
+    "success": True,
+
+    "similarity_score": round(similarity_score, 4),
+
+    "decision": "not_calibrated",
+
+    "id_detection_confidence": round(
+        id_faces[0]["confidence"], 4
+    ),
+
+    "selfie_detection_confidence": round(
+        selfie_faces[0]["confidence"], 4
+    ),
+
+    "id_detection_scale": id_faces[0]["scale"],
+    "selfie_detection_scale": selfie_faces[0]["scale"],
+
+    "id_quality": id_quality,
+    "selfie_quality": selfie_quality,
+
+    "quality_warnings": quality_warnings,
+
+    "status": "comparison_completed"
+}
 
 
 # ==================================================
-# 11. RUN TESTS
+# 9. SIMPLE TEST
 # ==================================================
 
 if __name__ == "__main__":
 
-    tests = [
-        ("Card vs matching selfie", SELFIE_IMAGE_PATH),
-        ("Card vs different person", DIFFERENT_PERSON_PATH)
-    ]
+    id_path = BASE_DIR / "test_images" / "fake_id.png"
+    selfie_path = BASE_DIR / "test_images" / "selfie.png"
+    different_path = BASE_DIR / "test_images" / "different_person.png"
 
-    for label, selfie_path in tests:
+    print("\n========== SAME PERSON TEST ==========")
 
-        print(f"\n{'=' * 50}")
-        print(label)
-        print("=" * 50)
+    id_image = cv2.imread(str(id_path))
+    selfie_image = cv2.imread(str(selfie_path))
 
-        try:
+    try:
+        result = compare_faces_detailed(
+            id_image,
+            selfie_image
+        )
 
-            result = compare_faces_detailed(
-                ID_IMAGE_PATH,
-                selfie_path
-            )
+        print(result)
 
-            print(
-                "Cosine Similarity:",
-                result["similarity_score"]
-            )
+    except Exception as error:
+        print("Error:", error)
 
-            print(
-                "Decision:",
-                result["decision"]
-            )
+    print("\n========== DIFFERENT PERSON TEST ==========")
 
-            print(
-                "ID Detection Confidence:",
-                result["id_detection_confidence"]
-            )
+    different_image = cv2.imread(str(different_path))
 
-            print(
-                "Selfie Detection Confidence:",
-                result["selfie_detection_confidence"]
-            )
+    try:
+        result = compare_faces_detailed(
+            id_image,
+            different_image
+        )
 
-            print("ID Quality:", result["id_quality"])
+        print(result)
 
-            print("Selfie Quality:", result["selfie_quality"])
+    except Exception as error:
+        print("Error:", error)
 
-            print(
-                "Warnings:",
-                result["quality_warnings"]
-            )
-
-            print("Status:", result["status"])
-
-        except (
-            ValueError,
-            FileNotFoundError,
-            cv2.error
-        ) as error:
-
-            print("Test failed:", error)
 
