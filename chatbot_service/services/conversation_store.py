@@ -1,0 +1,74 @@
+"""Conversation persistence.
+
+`ConversationStore` is the interface. `InMemoryConversationStore` is the
+default implementation: fast and dependency-free, BUT state is lost on restart
+and is not shared between worker processes. For production persistence, either
+let the main backend own the history or implement this interface on Redis/DB.
+Run a single uvicorn worker while using the in-memory store.
+"""
+
+import asyncio
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from typing import AsyncIterator, Protocol
+
+from app.models.conversation import ConversationState, utcnow
+
+
+class ConversationStore(Protocol):
+    async def get(self, conversation_id: str) -> ConversationState | None: ...
+
+    async def save(self, state: ConversationState) -> None: ...
+
+    def lock(self, conversation_id: str) -> "asyncio.Lock": ...
+
+
+class InMemoryConversationStore:
+    def __init__(self, ttl_seconds: int = 6 * 3600, max_conversations: int = 10000, clock=utcnow):
+        self._ttl = timedelta(seconds=ttl_seconds)
+        self._max = max_conversations
+        self._clock = clock
+        self._items: OrderedDict[str, ConversationState] = OrderedDict()
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def get(self, conversation_id: str) -> ConversationState | None:
+        state = self._items.get(conversation_id)
+        if state is None:
+            return None
+        if self._clock() - state.updated_at > self._ttl:
+            self._drop(conversation_id)
+            return None
+        # Return a copy so a failed request can never half-mutate stored state.
+        return state.model_copy(deep=True)
+
+    async def save(self, state: ConversationState) -> None:
+        state.updated_at = self._clock()
+        self._items[state.conversation_id] = state.model_copy(deep=True)
+        self._items.move_to_end(state.conversation_id)
+        self._evict()
+
+    def lock(self, conversation_id: str) -> asyncio.Lock:
+        """Per-conversation lock: serializes messages of ONE conversation only."""
+        lock = self._locks.get(conversation_id)
+        if lock is None:
+            lock = self._locks[conversation_id] = asyncio.Lock()
+        return lock
+
+    # -------------------------------------------------------------- internals
+    def _drop(self, conversation_id: str) -> None:
+        self._items.pop(conversation_id, None)
+        lock = self._locks.get(conversation_id)
+        if lock is not None and not lock.locked():
+            self._locks.pop(conversation_id, None)
+
+    def _evict(self) -> None:
+        now = self._clock()
+        # Oldest first (OrderedDict keeps least-recently-saved at the front).
+        for cid in list(self._items):
+            if len(self._items) <= self._max and now - self._items[cid].updated_at <= self._ttl:
+                break
+            self._drop(cid)
+
+    def __len__(self) -> int:
+        return len(self._items)
