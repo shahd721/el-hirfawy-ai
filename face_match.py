@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from functools import lru_cache
 from threading import RLock
@@ -292,8 +291,18 @@ def extract_face_features(image, detection, recognizer):
             aligned_face
         )
 
+        # Also read the mirrored face and average both results.
+        flipped_features = recognizer.feature(
+            cv2.flip(aligned_face, 1)
+        )
+
     if features is None or features.size == 0:
         raise ValueError("Could not extract face features.")
+
+    features = (
+        features / np.linalg.norm(features)
+        + flipped_features / np.linalg.norm(flipped_features)
+    ).astype(np.float32)
 
     return features, face_quality
 
@@ -445,5 +454,8 @@ if __name__ == "__main__":
 
     except Exception as error:
         print("Error:", error)
+
+
+
 
 

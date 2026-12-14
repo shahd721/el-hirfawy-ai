@@ -1,5 +1,3 @@
-
-
 import os
 import re
 import secrets
@@ -29,7 +27,7 @@ load_dotenv(BASE_DIR / ".env")
 MAX_FILE_SIZE = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_IMAGE_DIMENSION = 8000
-FACE_MATCH_THRESHOLD = 0.59
+FACE_MATCH_THRESHOLD = 0.50   # same person: 0.54-0.80 | different people: below 0.40
 
 ALLOWED_EXTENSIONS = {
     ".jpg",
@@ -551,12 +549,10 @@ async def face_match_endpoint(
 
          
         # Preliminary face matching decision
-        if score >= 0.59:
+        if score >= FACE_MATCH_THRESHOLD:
             decision = "match"
-        elif score < 0.40:
-            decision = "not_match"
         else:
-            decision = "review_required"
+            decision = "not_match"
 
         # Admin must review every verification request
         admin_review = "pending"
@@ -628,3 +624,4 @@ async def face_match_endpoint(
                 "and server logs."
             )
         )
+
