@@ -11,6 +11,18 @@ __pycache__/
 .env.*
 !.env.example
 
+# Runtime conversation database (local only)
+ /data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# Python test and cache files
+.pytest_cache/
+.coverage
+htmlcov/
+
 # Test files and generated outputs
 test_images/
 ocr_result.json

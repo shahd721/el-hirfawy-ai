@@ -1,9 +1,13 @@
+
+"""Main FastAPI application for the unified El Hirfawy AI service."""
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from app.api.chat import router as chat_router
 from app.api.health import router as health_router
+from app.api.ocr_face import router as ocr_face_router
 from app.api.pricing import router as pricing_router
 from app.core.config import settings
 from app.core.container import Container, build_container
@@ -11,7 +15,7 @@ from app.core.logging import setup_logging
 
 
 def create_app(container: Container | None = None) -> FastAPI:
-    """App factory. Tests inject a container with fakes; production builds a real one."""
+    """Create the application and manage its service dependencies."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -35,9 +39,12 @@ def create_app(container: Container | None = None) -> FastAPI:
                 await app.state.container.aclose()
 
     app = FastAPI(
-        title="El Hirfawy Chatbot",
-        version="2.4.0",
-        description="AI Chatbot Service for El Hirfawy Platform",
+        title="El Hirfawy AI Service",
+        version="2.5.0",
+        description=(
+            "Unified AI service for El Hirfawy: "
+            "OCR, face matching, chatbot, and pricing."
+        ),
         lifespan=lifespan,
         docs_url="/docs" if settings.ENABLE_API_DOCS else None,
         redoc_url="/redoc" if settings.ENABLE_API_DOCS else None,
@@ -45,6 +52,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     )
 
     app.include_router(health_router)
+    app.include_router(ocr_face_router)
     app.include_router(chat_router)
     app.include_router(pricing_router)
 
