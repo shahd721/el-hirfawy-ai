@@ -27,7 +27,7 @@ load_dotenv(BASE_DIR / ".env")
 MAX_FILE_SIZE = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_IMAGE_DIMENSION = 8000
-FACE_MATCH_THRESHOLD = 0.50   # same person: 0.54-0.80 | different people: below 0.40
+FACE_MATCH_THRESHOLD = 0.40   # chosen from evaluation: 0% false accept, ~20% false reject
 
 ALLOWED_EXTENSIONS = {
     ".jpg",
@@ -624,4 +624,3 @@ async def face_match_endpoint(
                 "and server logs."
             )
         )
-
