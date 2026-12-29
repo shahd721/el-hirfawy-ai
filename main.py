@@ -554,6 +554,27 @@ async def face_match_endpoint(
         else:
             decision = "not_match"
 
+        # Reason for the decision (shown in the message)
+        similarity_percentage = round(score * 100, 2)
+        threshold_percentage = round(FACE_MATCH_THRESHOLD * 100, 2)
+
+        if decision == "match":
+            reason = (
+                f"Match: the face similarity is {similarity_percentage}%, "
+                f"which is above the required {threshold_percentage}%."
+            )
+        else:
+            reason = (
+                f"Not a match: the face similarity is {similarity_percentage}%, "
+                f"which is below the required {threshold_percentage}%."
+            )
+
+        if quality_warnings:
+            reason += (
+                " Image quality warnings were found, "
+                "so clearer photos may give a better result."
+            )
+
         # Admin must review every verification request
         admin_review = "pending"
 
@@ -588,7 +609,7 @@ async def face_match_endpoint(
             "status": "comparison_completed",
 
             "message": (
-                "Face similarity calculated. Admin review is required "
+                f"{reason} Admin review is required "
                 "before approving or rejecting identity verification."
             )
         }
